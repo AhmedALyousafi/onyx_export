@@ -5,6 +5,7 @@ import 'package:onyx_upload/core/style/app_colors.dart';
 import 'package:onyx_upload/core/style/app_text_styles.dart';
 import '../controller/upload_screen_cubit.dart';
 import '../controller/upload_screen_state.dart';
+import 'column_selector_dialog.dart';
 
 class UploadedDialogBody extends StatefulWidget {
   const UploadedDialogBody({super.key});
@@ -142,8 +143,28 @@ class _UploadedDialogBodyState extends State<UploadedDialogBody> {
               const Icon(Icons.info_outline, size: 16, color: kSkyDarkColor),
               const SizedBox(width: 8),
               Text(
-                "عرض ${state.plutoRows.length} صفًا و ${state.plutoColumns.length} عمودًا",
+                "عرض ${state.plutoRows.length} صفًا و ${state.plutoColumns.length} من ${state.headers.length} أعمدة",
                 style: const TextStyle(color: kSkyDarkColor, fontSize: 12),
+              ),
+              const Spacer(),
+              IconButton(
+                icon: const Icon(Icons.view_column, size: 20, color: kSkyDarkColor),
+                tooltip: 'تحديد الأعمدة',
+                onPressed: () {
+                  showDialog(
+                    context: context,
+                    builder: (context) => AlertDialog(
+                      title: const Text('اختر الأعمدة المراد عرضها'),
+                      content: const ColumnSelectorDialog(),
+                      actions: [
+                        TextButton(
+                          onPressed: () => Navigator.of(context).pop(),
+                          child: const Text('تم'),
+                        ),
+                      ],
+                    ),
+                  );
+                },
               ),
             ],
           ),

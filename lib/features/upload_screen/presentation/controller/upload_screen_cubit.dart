@@ -74,7 +74,31 @@ class FileUploadCubit extends Cubit<FileUploadState> {
     try {
       String csvString = utf8.decode(bytes);
       List<List<dynamic>> fields = const CsvToListConverter().convert(csvString);
-      _updateStateWithData(fields);
+      
+      // Find the maximum number of columns in any row
+      int maxCols = 0;
+      for (var row in fields) {
+        if (row.length > maxCols) {
+          maxCols = row.length;
+        }
+      }
+      
+      // Ensure all rows have the same number of columns
+      List<List<dynamic>> processedFields = fields.map((row) {
+        if (row.length < maxCols) {
+          // Pad with empty strings if row is shorter than max columns
+          return List<dynamic>.from(row)..addAll(
+            List.filled(maxCols - row.length, '')
+          );
+        } else if (row.length > maxCols) {
+          // Truncate if row is longer (shouldn't happen with CSV but just in case)
+          return row.sublist(0, maxCols);
+        }
+        return row;
+      }).toList();
+      
+      // Pass the current selected columns to maintain column selection
+      _updateStateWithData(processedFields, selectedColumns: state.selectedColumns);
     } catch (e) {
       log("Error processing CSV: $e");
       emit(state.copyWith(
@@ -102,16 +126,52 @@ class FileUploadCubit extends Cubit<FileUploadState> {
 
       List<List<dynamic>> rows = [];
       if (sheet != null) {
+        // Find the maximum number of columns in any row, including empty ones
+        int maxCols = 0;
+        
+        // First pass: find the maximum column index used in the sheet
         for (var row in sheet.rows) {
-          // تجاهل الصفوف الفارغة تمامًا
-          final nonEmptyRow = row.where((cell) => cell?.value != null).toList();
-          if (nonEmptyRow.isNotEmpty) {
-            rows.add(nonEmptyRow.map((cell) => cell?.value ?? '').toList());
+          if (row.isNotEmpty) {
+            // Get the last non-null cell's index in this row
+            for (int i = row.length - 1; i >= 0; i--) {
+              if (row[i]?.value != null) {
+                if (i + 1 > maxCols) {
+                  maxCols = i + 1; // +1 because we want 1-based column count
+                }
+                break;
+              }
+            }
           }
+        }
+        
+        // If no data found, use the first row's length as reference
+        if (maxCols == 0 && sheet.rows.isNotEmpty) {
+          maxCols = sheet.rows.first.length;
+        }
+
+        // Process each row to ensure consistent number of columns
+        for (var row in sheet.rows) {
+          // Convert row to List<dynamic> and handle null values
+          final rowData = List<dynamic>.generate(maxCols, (index) {
+            // If this cell exists in the row, use its value (or empty string if null)
+            // Otherwise use empty string for missing cells
+            return index < row.length 
+                ? (row[index]?.value?.toString().trim() ?? '') 
+                : '';
+          });
+          
+          // Add all rows, even if they're empty
+          rows.add(rowData);
+        }
+        
+        // If no rows were found, add an empty row with the correct number of columns
+        if (rows.isEmpty && maxCols > 0) {
+          rows.add(List.filled(maxCols, ''));
         }
       }
 
-      _updateStateWithData(rows);
+      // Pass the current selected columns to maintain column selection
+      _updateStateWithData(rows, selectedColumns: state.selectedColumns);
     } catch (e) {
       log("Error processing Excel: $e");
       emit(state.copyWith(
@@ -122,7 +182,7 @@ class FileUploadCubit extends Cubit<FileUploadState> {
     }
   }
 
-  void _updateStateWithData(List<List<dynamic>> rows) {
+  void _updateStateWithData(List<List<dynamic>> rows, {List<String>? selectedColumns}) {
     if (rows.isEmpty) {
       emit(state.copyWith(
         tableData: [],
@@ -137,13 +197,19 @@ class FileUploadCubit extends Cubit<FileUploadState> {
       return;
     }
 
-    final headers = rows.first.map((e) => e.toString()).toList();
+    // Get headers from first row
+    final allHeaders = rows.first.map((e) => e.toString()).toList();
     
-    // معالجة جميع الصفوف لضمان التوافق
-    final processedRows = _processAllRows(rows, headers.length);
+    // Use selected columns if provided, otherwise use all columns
+    final visibleHeaders = (selectedColumns?.isNotEmpty ?? false)
+        ? allHeaders.where((h) => selectedColumns!.contains(h)).toList()
+        : allHeaders;
 
-    // إنشاء أعمدة Pluto Grid
-    final newPlutoColumns = headers.map((header) {
+    // Process all rows to ensure consistent column handling
+    final processedRows = _processAllRows(rows, allHeaders.length);
+
+    // Create Pluto Grid columns only for visible headers
+    final newPlutoColumns = visibleHeaders.map((header) {
       return PlutoColumn(
         title: header,
         field: _toFieldName(header),
@@ -155,14 +221,18 @@ class FileUploadCubit extends Cubit<FileUploadState> {
       );
     }).toList();
 
-    // إنشاء صفوف Pluto Grid (تخطي صف العناوين)
+    // Create Pluto Grid rows with only visible columns (skip header row)
     final List<PlutoRow> newPlutoRows = processedRows.length > 1 
       ? processedRows.sublist(1).map<PlutoRow>((rowData) {
           final cells = <String, PlutoCell>{};
           
-          for (int i = 0; i < headers.length; i++) {
-            final value = i < rowData.length ? rowData[i].toString() : '';
-            cells[_toFieldName(headers[i])] = PlutoCell(value: value);
+          for (int i = 0; i < visibleHeaders.length; i++) {
+            final header = visibleHeaders[i];
+            final originalIndex = allHeaders.indexOf(header);
+            final value = (originalIndex < rowData.length && rowData[originalIndex] != null)
+                ? rowData[originalIndex].toString().trim()
+                : '';
+            cells[_toFieldName(header)] = PlutoCell(value: value);
           }
           
           return PlutoRow(cells: cells);
@@ -171,7 +241,7 @@ class FileUploadCubit extends Cubit<FileUploadState> {
 
     emit(state.copyWith(
       tableData: processedRows,
-      headers: headers,
+      headers: allHeaders,
       showTable: true,
       isLoading: false,
       selectedColumns: [],
@@ -182,24 +252,28 @@ class FileUploadCubit extends Cubit<FileUploadState> {
     ));
   }
 
-  // معالجة جميع الصفوف لضمان التوافق
+  // Process all rows to ensure consistent column handling
   List<List<dynamic>> _processAllRows(List<List<dynamic>> rows, int expectedLength) {
     return rows.map((row) => _processRow(row, expectedLength)).toList();
   }
 
-  // معالجة صف فردي
+  // Process a single row to ensure it has the expected number of columns
   List<dynamic> _processRow(List<dynamic> row, int expectedLength) {
+    // If row has exactly the expected length, return as is
     if (row.length == expectedLength) {
-      return row;
+      return row.map((cell) => cell?.toString().trim() ?? '').toList();
     }
     
+    // If row is shorter than expected, pad with empty strings
     if (row.length < expectedLength) {
-      return List<dynamic>.from(row)..addAll(
-        List.filled(expectedLength - row.length, '')
-      );
+      return List<dynamic>.from(row.map((cell) => cell?.toString().trim() ?? ''))
+        ..addAll(List.filled(expectedLength - row.length, ''));
     }
     
-    return row.sublist(0, expectedLength);
+    // If row is longer than expected, truncate to expected length
+    return row.take(expectedLength)
+        .map((cell) => cell?.toString().trim() ?? '')
+        .toList();
   }
 
   String _toFieldName(String title) {
@@ -285,7 +359,19 @@ class FileUploadCubit extends Cubit<FileUploadState> {
       newSelectedColumns.add(columnName);
     }
 
-    emit(state.copyWith(selectedColumns: newSelectedColumns));
+    // If no columns are selected, show all columns
+    if (newSelectedColumns.isEmpty) {
+      emit(state.copyWith(selectedColumns: []));
+      if (state.tableData.isNotEmpty) {
+        _updateStateWithData(state.tableData);
+      }
+    } else {
+      // Update with selected columns
+      emit(state.copyWith(selectedColumns: newSelectedColumns));
+      if (state.tableData.isNotEmpty) {
+        _updateStateWithData(state.tableData, selectedColumns: newSelectedColumns);
+      }
+    }
   }
 
   void clearSelectedColumns() {

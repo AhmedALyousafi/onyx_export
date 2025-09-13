@@ -590,27 +590,39 @@ class _CreateTemplateFinalDialogState extends State<CreateTemplateFinalDialog> {
           excelHeaders = sheet.rows.first.map((cell) => cell?.value.toString() ?? '').toList();
         }
 
-        for (var column in _selectedColumns) {
-          if (!excelHeaders.contains(column)) {
-            throw Exception("توجد أعمدة مختارة غير موجودة في ملف Excel. الأعمدة غير الموجودة: $column");
-          }
-        }
-
+        // Create a map of Excel headers to their indices
         final Map<String, int> headerMap = {};
         for (int i = 0; i < excelHeaders.length; i++) {
           headerMap[excelHeaders[i]] = i;
         }
+        
+        // Ensure all selected columns exist in the header map, add them if not
+        for (var column in _selectedColumns) {
+          if (!headerMap.containsKey(column)) {
+            // Add the missing column to the headers and map
+            excelHeaders.add(column);
+            headerMap[column] = excelHeaders.length - 1;
+          }
+        }
 
         List<PlutoRow> rows = [];
+        // Process all rows in the Excel file
         for (int i = 1; i < sheet.rows.length; i++) {
           var dataRow = sheet.rows[i];
           Map<String, PlutoCell> cells = {};
+          
+          // Process each selected column
           for (var selectedColumn in _selectedColumns) {
-            int? colIndex = headerMap[selectedColumn];
-            if (colIndex != null && colIndex < dataRow.length) {
-              final cellValue = dataRow[colIndex]?.value?.toString() ?? '';
-              cells[_toFieldName(selectedColumn, _selectedColumns.indexOf(selectedColumn))] = PlutoCell(value: cellValue);
+            int colIndex = headerMap[selectedColumn]!;
+            String cellValue = '';
+            
+            // Only try to get the value if the column exists in the original Excel data
+            if (colIndex < dataRow.length) {
+              cellValue = dataRow[colIndex]?.value?.toString().trim() ?? '';
             }
+            
+            cells[_toFieldName(selectedColumn, _selectedColumns.indexOf(selectedColumn))] = 
+                PlutoCell(value: cellValue);
           }
           rows.add(PlutoRow(cells: cells));
         }
